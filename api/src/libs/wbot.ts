@@ -43,10 +43,42 @@ const reconnectAttemptsMap = new Map<number, number>();
 // evitando uma requisição HTTP externa a cada reconexão de sessão.
 let baileysVersionCache: { version: WAVersion; isLatest: boolean } | null = null;
 
+const withTimeout = <T>(promise: Promise<T>, ms: number): Promise<T> =>
+  new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("timeout ao buscar versao do WhatsApp")), ms);
+    promise.then(
+      value => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      error => {
+        clearTimeout(timer);
+        reject(error);
+      }
+    );
+  });
+
 const getBaileysVersion = async () => {
   if (baileysVersionCache) return baileysVersionCache;
-  const { fetchLatestBaileysVersion } = await loadBaileys();
-  baileysVersionCache = await fetchLatestBaileysVersion();
+  const { fetchLatestWaWebVersion, fetchLatestBaileysVersion } = await loadBaileys();
+
+  // A versao publicada no GitHub do Baileys fica atras da revisao real do WhatsApp Web.
+  // Com a revisao antiga o socket fecha com 405 antes de emitir o QR.
+  try {
+    const web = await withTimeout(fetchLatestWaWebVersion(), 8000);
+    if (web?.version && web.isLatest) {
+      baileysVersionCache = { version: web.version, isLatest: true };
+      return baileysVersionCache;
+    }
+    logger.warn({
+      msg: "Versao do WhatsApp Web indisponivel, usando a versao publicada no Baileys",
+      error: (web as { error?: unknown } | undefined)?.error
+    });
+  } catch (error) {
+    logger.warn({ msg: "Falha ao buscar a versao do WhatsApp Web", error });
+  }
+
+  baileysVersionCache = await withTimeout(fetchLatestBaileysVersion(), 8000);
   return baileysVersionCache;
 };
 
